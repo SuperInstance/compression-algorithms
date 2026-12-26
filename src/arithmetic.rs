@@ -18,13 +18,19 @@ impl ArithmeticCoder {
             frequencies[b as usize] += 1;
         }
         let total: u64 = frequencies.iter().sum();
-        ArithmeticCoder { frequencies, total: total.max(1) }
+        ArithmeticCoder {
+            frequencies,
+            total: total.max(1),
+        }
     }
 
     /// Create from a frequency table.
     pub fn from_frequencies(frequencies: Vec<u64>) -> Self {
         let total: u64 = frequencies.iter().sum();
-        ArithmeticCoder { frequencies, total: total.max(1) }
+        ArithmeticCoder {
+            frequencies,
+            total: total.max(1),
+        }
     }
 
     /// Encode data into a sequence of bits (as u8 0/1).
@@ -112,7 +118,12 @@ impl ArithmeticCoder {
         let mut bit_pos = 0;
 
         for _ in 0..precision {
-            code = code * 2 + if bit_pos < bits.len() { bits[bit_pos] as u64 } else { 0 };
+            code = code * 2
+                + if bit_pos < bits.len() {
+                    bits[bit_pos] as u64
+                } else {
+                    0
+                };
             bit_pos += 1;
         }
 
@@ -154,7 +165,12 @@ impl ArithmeticCoder {
                 }
                 low = low * 2;
                 high = high * 2 + 1;
-                code = code * 2 + if bit_pos < bits.len() { bits[bit_pos] as u64 } else { 0 };
+                code = code * 2
+                    + if bit_pos < bits.len() {
+                        bits[bit_pos] as u64
+                    } else {
+                        0
+                    };
                 bit_pos += 1;
             }
         }
@@ -255,7 +271,11 @@ mod tests {
         let encoded = coder.encode(&data);
         let theoretical = coder.theoretical_bit_length(&data);
         // Encoded should be within 32 bits of theoretical (overhead from final flush)
-        assert!((encoded.len() as f64 - theoretical).abs() < 64.0,
-            "encoded {} bits, theoretical {:.1} bits", encoded.len(), theoretical);
+        assert!(
+            (encoded.len() as f64 - theoretical).abs() < 64.0,
+            "encoded {} bits, theoretical {:.1} bits",
+            encoded.len(),
+            theoretical
+        );
     }
 }

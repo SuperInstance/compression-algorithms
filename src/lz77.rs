@@ -49,7 +49,11 @@ impl Lz77Codec {
         let mut pos = 0;
 
         while pos < data.len() {
-            let window_start = if pos > self.window_size { pos - self.window_size } else { 0 };
+            let window_start = if pos > self.window_size {
+                pos - self.window_size
+            } else {
+                0
+            };
             let (best_dist, best_len) = self.find_match(data, pos, window_start);
 
             if best_len >= self.min_match_len {
@@ -77,7 +81,11 @@ impl Lz77Codec {
             while len < max_len {
                 let src = i + len;
                 // For overlapping matches, src can wrap around
-                let src_byte = if src < pos { data[src] } else { data[pos + ((src - pos) % len.max(1))] };
+                let src_byte = if src < pos {
+                    data[src]
+                } else {
+                    data[pos + ((src - pos) % len.max(1))]
+                };
                 if src_byte != data[pos + len] {
                     break;
                 }

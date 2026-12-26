@@ -1,14 +1,21 @@
 //! Huffman coding: frequency analysis, tree construction, encoding/decoding.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BinaryHeap, HashMap};
 use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap};
 
 /// A node in the Huffman tree.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum HuffmanNode {
-    Leaf { symbol: u8, weight: u64 },
-    Internal { left: Box<HuffmanNode>, right: Box<HuffmanNode>, weight: u64 },
+    Leaf {
+        symbol: u8,
+        weight: u64,
+    },
+    Internal {
+        left: Box<HuffmanNode>,
+        right: Box<HuffmanNode>,
+        weight: u64,
+    },
 }
 
 impl HuffmanNode {
@@ -92,14 +99,23 @@ impl HuffmanCoder {
         }
 
         if heap.is_empty() {
-            let tree = HuffmanNode::Leaf { symbol: 0, weight: 0 };
-            return HuffmanCoder { tree: tree.clone(), codes: HashMap::new() };
+            let tree = HuffmanNode::Leaf {
+                symbol: 0,
+                weight: 0,
+            };
+            return HuffmanCoder {
+                tree: tree.clone(),
+                codes: HashMap::new(),
+            };
         }
         if heap.len() == 1 {
             let leaf = heap.pop().unwrap();
             let tree = HuffmanNode::Internal {
                 left: Box::new(leaf.clone()),
-                right: Box::new(HuffmanNode::Leaf { symbol: 0, weight: 0 }),
+                right: Box::new(HuffmanNode::Leaf {
+                    symbol: 0,
+                    weight: 0,
+                }),
                 weight: leaf.weight(),
             };
             let codes = tree.build_codes();
@@ -158,7 +174,11 @@ impl HuffmanCoder {
         for &bit in bits {
             node = match node {
                 HuffmanNode::Internal { left, right, .. } => {
-                    if bit == 0 { left } else { right }
+                    if bit == 0 {
+                        left
+                    } else {
+                        right
+                    }
                 }
                 HuffmanNode::Leaf { .. } => node,
             };
@@ -174,7 +194,8 @@ impl HuffmanCoder {
 
     /// Decode packed bytes (with padding) back to data.
     pub fn decode_packed(&self, packed: &[u8], padding: usize) -> Vec<u8> {
-        let bits: Vec<u8> = packed.iter()
+        let bits: Vec<u8> = packed
+            .iter()
             .flat_map(|&b| (0..8).rev().map(move |i| (b >> i) & 1))
             .take(packed.len() * 8 - padding)
             .collect();
@@ -244,8 +265,12 @@ mod tests {
                 if i != j {
                     let a = code_list[i];
                     let b = code_list[j];
-                    assert!(a.len() > b.len() || a != &b[..a.len()],
-                        "Code {:?} is a prefix of {:?}", a, b);
+                    assert!(
+                        a.len() > b.len() || a != &b[..a.len()],
+                        "Code {:?} is a prefix of {:?}",
+                        a,
+                        b
+                    );
                 }
             }
         }
