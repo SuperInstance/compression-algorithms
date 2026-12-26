@@ -1,8 +1,9 @@
 [package]
+exclude = ["AGENT.md", "CLAUDE.md", "memory/", "target/", ".github/"]
 name = "compression-algorithms"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 description = "Compression algorithms from scratch in Rust — Huffman, arithmetic coding, BWT, LZ77"
 repository = "https://github.com/SuperInstance/compression-algorithms"
 

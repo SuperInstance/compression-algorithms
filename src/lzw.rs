@@ -1,14 +1,15 @@
 //! LZW compression: dictionary-based encode/decode.
 
+use crate::{CodecError, MAX_LEN};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// LZW codec for dictionary-based compression.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LzwCodec {
-    /// Initial dictionary size (typically 256 for byte values).
+    /// Initial dictionary size. Only 256 (one entry per byte) is supported.
     pub initial_dict_size: usize,
-    /// Maximum dictionary entries before reset.
+    /// Largest dictionary, 256 to 2^24. It stops growing when full.
     pub max_dict_size: usize,
 }
 
@@ -29,86 +30,86 @@ impl LzwCodec {
         }
     }
 
+    fn check(&self) -> Result<(), CodecError> {
+        if self.initial_dict_size != 256 || !(256..=1 << 24).contains(&self.max_dict_size) {
+            return Err(CodecError::Invalid("unsupported dictionary size"));
+        }
+        Ok(())
+    }
+
     /// Encode data using LZW. Returns a vector of dictionary indices.
-    pub fn encode(&self, data: &[u8]) -> Vec<usize> {
-        if data.is_empty() {
-            return Vec::new();
-        }
+    pub fn encode(&self, data: &[u8]) -> Result<Vec<usize>, CodecError> {
+        self.check()?;
+        let Some((&first, rest)) = data.split_first() else {
+            return Ok(Vec::new());
+        };
 
-        let mut dict: HashMap<Vec<u8>, usize> = HashMap::new();
-        for i in 0..self.initial_dict_size {
-            dict.insert(vec![i as u8], i);
-        }
-        let mut next_code = self.initial_dict_size;
-
+        // A longer entry is (code of its prefix, last byte).
+        let mut dict: HashMap<(usize, u8), usize> = HashMap::new();
+        let mut next_code = 256;
         let mut result = Vec::new();
-        let mut current = vec![data[0]];
+        let mut current = first as usize;
 
-        for &b in &data[1..] {
-            let mut extended = current.clone();
-            extended.push(b);
-
-            if dict.contains_key(&extended) {
-                current = extended;
+        for &b in rest {
+            if let Some(&code) = dict.get(&(current, b)) {
+                current = code;
             } else {
-                result.push(dict[&current]);
+                result.push(current);
                 if next_code < self.max_dict_size {
-                    dict.insert(extended, next_code);
+                    dict.insert((current, b), next_code);
                     next_code += 1;
                 }
-                current = vec![b];
+                current = b as usize;
             }
         }
-        result.push(dict[&current]);
-        result
+        result.push(current);
+        Ok(result)
     }
 
     /// Decode LZW-encoded indices back to data.
-    pub fn decode(&self, codes: &[usize]) -> Vec<u8> {
-        if codes.is_empty() {
-            return Vec::new();
-        }
+    pub fn decode(&self, codes: &[usize]) -> Result<Vec<u8>, CodecError> {
+        self.check()?;
+        const BAD: CodecError = CodecError::Invalid("code not in the dictionary");
+        let Some((&first, rest)) = codes.split_first() else {
+            return Ok(Vec::new());
+        };
 
-        let mut dict: HashMap<usize, Vec<u8>> = HashMap::new();
-        for i in 0..self.initial_dict_size {
-            dict.insert(i, vec![i as u8]);
-        }
-        let mut next_code = self.initial_dict_size;
+        let mut dict: Vec<Vec<u8>> = (0..=255u8).map(|b| vec![b]).collect();
+        let mut prev = dict.get(first).ok_or(BAD)?.clone();
+        let mut result = prev.clone();
 
-        let mut result = Vec::new();
-        let mut prev = dict.get(&codes[0]).cloned().unwrap_or_default();
-        result.extend_from_slice(&prev);
-
-        for &code in &codes[1..] {
-            let entry = if let Some(e) = dict.get(&code) {
+        for &code in rest {
+            let entry = if let Some(e) = dict.get(code) {
                 e.clone()
-            } else if code == next_code {
+            } else if code == dict.len() && code < self.max_dict_size {
                 // Special case: code not yet in dictionary
                 let mut e = prev.clone();
                 e.push(prev[0]);
                 e
             } else {
-                prev.clone() // fallback
+                return Err(BAD);
             };
 
+            if entry.len() > MAX_LEN - result.len() {
+                return Err(CodecError::TooLong);
+            }
             result.extend_from_slice(&entry);
 
-            if next_code < self.max_dict_size {
-                let mut new_entry = prev.clone();
+            if dict.len() < self.max_dict_size {
+                let mut new_entry = prev;
                 new_entry.push(entry[0]);
-                dict.insert(next_code, new_entry);
-                next_code += 1;
+                dict.push(new_entry);
             }
 
             prev = entry;
         }
 
-        result
+        Ok(result)
     }
 
     /// Encode to packed bytes (variable-width codes).
-    pub fn encode_bytes(&self, data: &[u8]) -> Vec<u8> {
-        let codes = self.encode(data);
+    pub fn encode_bytes(&self, data: &[u8]) -> Result<Vec<u8>, CodecError> {
+        let codes = self.encode(data)?;
         let bit_width = self.code_bit_width();
         let mut bits = Vec::new();
         for code in codes {
@@ -116,8 +117,7 @@ impl LzwCodec {
                 bits.push(((code >> i) & 1) as u8);
             }
         }
-        let padding = (8 - bits.len() % 8) % 8;
-        let mut packed = Vec::with_capacity((bits.len() + 7) / 8);
+        let mut packed = Vec::with_capacity(bits.len().div_ceil(8));
         for chunk in bits.chunks(8) {
             let mut byte = 0u8;
             for (i, &bit) in chunk.iter().enumerate() {
@@ -127,7 +127,29 @@ impl LzwCodec {
             }
             packed.push(byte);
         }
-        packed
+        Ok(packed)
+    }
+
+    /// Decode the output of [`LzwCodec::encode_bytes`].
+    pub fn decode_bytes(&self, packed: &[u8]) -> Result<Vec<u8>, CodecError> {
+        self.check()?;
+        let width = self.code_bit_width();
+        let mut codes = Vec::new();
+        let (mut held, mut bits) = (0u64, 0);
+        for &byte in packed {
+            held = (held << 8) | byte as u64;
+            bits += 8;
+            if bits >= width {
+                bits -= width;
+                codes.push((held >> bits) as usize);
+                held &= (1 << bits) - 1;
+            }
+        }
+        // What is left over is padding: under a byte, all zero.
+        if bits >= 8 || held != 0 {
+            return Err(CodecError::Invalid("cut off or damaged padding"));
+        }
+        self.decode(&codes)
     }
 
     fn code_bit_width(&self) -> usize {
@@ -149,17 +171,17 @@ mod tests {
     fn test_lzw_roundtrip() {
         let codec = LzwCodec::default();
         let data = b"ABABABABABABABAB".to_vec();
-        let encoded = codec.encode(&data);
-        let decoded = codec.decode(&encoded);
+        let encoded = codec.encode(&data).unwrap();
+        let decoded = codec.decode(&encoded).unwrap();
         assert_eq!(decoded, data);
     }
 
     #[test]
     fn test_lzw_empty() {
         let codec = LzwCodec::default();
-        let encoded = codec.encode(&[]);
+        let encoded = codec.encode(&[]).unwrap();
         assert!(encoded.is_empty());
-        let decoded = codec.decode(&[]);
+        let decoded = codec.decode(&[]).unwrap();
         assert!(decoded.is_empty());
     }
 
@@ -167,8 +189,8 @@ mod tests {
     fn test_lzw_repetitive() {
         let codec = LzwCodec::default();
         let data = b"AAAAAAA".to_vec();
-        let encoded = codec.encode(&data);
-        let decoded = codec.decode(&encoded);
+        let encoded = codec.encode(&data).unwrap();
+        let decoded = codec.decode(&encoded).unwrap();
         assert_eq!(decoded, data);
     }
 
@@ -176,8 +198,8 @@ mod tests {
     fn test_lzw_binary() {
         let codec = LzwCodec::default();
         let data: Vec<u8> = (0..=255).collect();
-        let encoded = codec.encode(&data);
-        let decoded = codec.decode(&encoded);
+        let encoded = codec.encode(&data).unwrap();
+        let decoded = codec.decode(&encoded).unwrap();
         assert_eq!(decoded, data);
     }
 
@@ -186,8 +208,8 @@ mod tests {
         // Test the special case where code == next_code during decode
         let codec = LzwCodec::default();
         let data = b"ABABABA".to_vec();
-        let encoded = codec.encode(&data);
-        let decoded = codec.decode(&encoded);
+        let encoded = codec.encode(&data).unwrap();
+        let decoded = codec.decode(&encoded).unwrap();
         assert_eq!(decoded, data);
     }
 }

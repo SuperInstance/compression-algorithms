@@ -12,7 +12,7 @@ Compression algorithms, readable in Rust. Learn how your files get smaller.
 | `lz77` | LZ77 sliding window | Back-reference compression with a sliding window |
 | `bwt` | Burrows-Wheeler Transform | Reversible permutation that clusters similar characters |
 | `mtf` | Move-to-Front Transform | Converts BWT output into a stream of small integers |
-| `arithmetic` | Arithmetic coding | Encodes a message as a single fractional number in [0, 1) |
+| `arithmetic` | Arithmetic coding | Narrows an integer range per symbol and emits its bits |
 | `delta` | Delta + ZigZag + VarInt | Stores differences between consecutive values |
 | `entropy` | Shannon entropy & KL divergence | Theoretical lower bounds for lossless compression |
 
@@ -24,8 +24,8 @@ use compression_algorithms::*;
 // Huffman coding
 let data = b"abracadabra";
 let coder = HuffmanCoder::from_data(data);
-let (packed, padding) = coder.encode_packed(data);
-let recovered = coder.decode_packed(&packed, padding);
+let (packed, padding) = coder.encode_packed(data).unwrap();
+let recovered = coder.decode_packed(&packed, padding).unwrap();
 assert_eq!(recovered, data);
 
 // Entropy analysis
@@ -36,8 +36,14 @@ println!("Shannon entropy: {entropy:.3} bits/symbol");
 let (bwt, idx) = BwtTransform::forward(data);
 let mtf = MtfTransform::forward(&bwt);
 let coder = HuffmanCoder::from_data(&mtf);
-let (compressed, pad) = coder.encode_packed(&mtf);
+let (compressed, pad) = coder.encode_packed(&mtf).unwrap();
 ```
+
+Encoders and decoders return a `CodecError` for input they cannot handle,
+and no decoder produces more than 64 MiB. None of the formats carries a
+checksum, so damaged input can decode to the wrong bytes. A Huffman or
+arithmetic decoder needs the same table as the encoder. These are for
+learning: none is a container file format.
 
 ## Install
 
@@ -47,4 +53,4 @@ cargo add compression-algorithms
 
 ## License
 
-MIT OR Apache-2.0
+MIT
