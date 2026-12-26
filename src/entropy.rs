@@ -65,10 +65,11 @@ impl Entropy {
         } else {
             f64::INFINITY
         };
+        // With no entropy bound there is no efficiency to report: NaN.
         let efficiency = if theoretical_max.is_finite() && theoretical_max > 0.0 {
             actual_ratio / theoretical_max
         } else {
-            0.0
+            f64::NAN
         };
         (actual_ratio, theoretical_max, efficiency)
     }
@@ -96,8 +97,8 @@ impl Entropy {
         if data.is_empty() {
             return 0.0;
         }
-        let model_total: usize = model_freq.values().sum();
-        if model_total == 0 {
+        let model_total: f64 = model_freq.values().map(|&c| c as f64).sum();
+        if model_total == 0.0 {
             return f64::INFINITY;
         }
         let mut ce = 0.0;
@@ -106,11 +107,8 @@ impl Entropy {
 
         for (&sym, &count) in &data_freq {
             let p = count as f64 / data_total;
-            let q = if let Some(&mc) = model_freq.get(&sym) {
-                mc as f64 / model_total as f64
-            } else {
-                1e-10
-            };
+            // A symbol the model never saw costs infinitely many bits.
+            let q = model_freq.get(&sym).copied().unwrap_or(0) as f64 / model_total;
             ce -= p * q.log2();
         }
         ce

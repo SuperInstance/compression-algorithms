@@ -1,5 +1,6 @@
 //! Run-length encoding (RLE).
 
+use crate::{CodecError, MAX_LEN};
 use serde::{Deserialize, Serialize};
 
 /// RLE codec for encoding and decoding.
@@ -33,18 +34,22 @@ impl RleCodec {
     }
 
     /// Decode run-length encoded data.
-    pub fn decode(data: &[u8]) -> Vec<u8> {
-        let mut result = Vec::new();
-        let mut i = 0;
-        while i + 1 < data.len() {
-            let count = data[i] as usize;
-            let value = data[i + 1];
-            for _ in 0..count {
-                result.push(value);
-            }
-            i += 2;
+    pub fn decode(data: &[u8]) -> Result<Vec<u8>, CodecError> {
+        if data.len() & 1 != 0 {
+            return Err(CodecError::Invalid("a count has no value"));
         }
-        result
+        let mut result = Vec::new();
+        for pair in data.chunks(2) {
+            let count = pair[0] as usize;
+            if count == 0 {
+                return Err(CodecError::Invalid("run of length 0"));
+            }
+            if count > MAX_LEN - result.len() {
+                return Err(CodecError::TooLong);
+            }
+            result.resize(result.len() + count, pair[1]);
+        }
+        Ok(result)
     }
 }
 
@@ -56,7 +61,7 @@ mod tests {
     fn test_rle_basic() {
         let data = vec![1, 1, 1, 2, 2, 3];
         let encoded = RleCodec::encode(&data);
-        let decoded = RleCodec::decode(&encoded);
+        let decoded = RleCodec::decode(&encoded).unwrap();
         assert_eq!(decoded, data);
     }
 
@@ -70,7 +75,7 @@ mod tests {
     fn test_rle_single() {
         let data = vec![42];
         let encoded = RleCodec::encode(&data);
-        let decoded = RleCodec::decode(&encoded);
+        let decoded = RleCodec::decode(&encoded).unwrap();
         assert_eq!(decoded, data);
     }
 
@@ -78,7 +83,7 @@ mod tests {
     fn test_rle_long_run() {
         let data = vec![7; 300];
         let encoded = RleCodec::encode(&data);
-        let decoded = RleCodec::decode(&encoded);
+        let decoded = RleCodec::decode(&encoded).unwrap();
         assert_eq!(decoded, data);
     }
 
@@ -86,7 +91,7 @@ mod tests {
     fn test_rle_alternating() {
         let data = vec![1, 2, 1, 2, 1, 2];
         let encoded = RleCodec::encode(&data);
-        let decoded = RleCodec::decode(&encoded);
+        let decoded = RleCodec::decode(&encoded).unwrap();
         assert_eq!(decoded, data);
     }
 }

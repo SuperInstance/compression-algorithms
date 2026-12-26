@@ -1,5 +1,6 @@
 //! Delta encoding for compressing correlated numerical sequences.
 
+use crate::{CodecError, MAX_LEN};
 use serde::{Deserialize, Serialize};
 
 /// Delta codec for encoding differences between consecutive values.
@@ -21,19 +22,20 @@ impl DeltaCodec {
         result
     }
 
-    /// Decode delta-encoded sequence.
-    pub fn decode(deltas: &[i16]) -> Vec<u8> {
-        if deltas.is_empty() {
-            return Vec::new();
+    /// Decode delta-encoded sequence. A running value outside 0..=255 is an
+    /// error.
+    pub fn decode(deltas: &[i16]) -> Result<Vec<u8>, CodecError> {
+        if deltas.len() > MAX_LEN {
+            return Err(CodecError::TooLong);
         }
-        let mut result = Vec::with_capacity(deltas.len());
-        let mut current = deltas[0];
-        result.push(current as u8);
-        for i in 1..deltas.len() {
-            current += deltas[i];
-            result.push(current as u8);
-        }
-        result
+        let mut current = 0i32;
+        deltas
+            .iter()
+            .map(|&d| {
+                current += i32::from(d);
+                u8::try_from(current).map_err(|_| CodecError::Invalid("value outside a byte"))
+            })
+            .collect()
     }
 
     /// Encode ZigZag + VarInt style: delta then pack into bytes.
@@ -48,14 +50,21 @@ impl DeltaCodec {
         result
     }
 
-    /// Decode ZigZag + VarInt encoded data. Need original length.
-    pub fn decode_zigzag(data: &[u8], original_len: usize) -> Vec<u8> {
-        let mut deltas = Vec::with_capacity(original_len);
+    /// Decode ZigZag + VarInt encoded data. Need original length, and `data`
+    /// must hold exactly that many values.
+    pub fn decode_zigzag(data: &[u8], original_len: usize) -> Result<Vec<u8>, CodecError> {
+        let mut deltas = Vec::new();
         let mut pos = 0;
-        while pos < data.len() && deltas.len() < original_len {
-            let (value, bytes_read) = Self::varint_decode(data, pos);
+        while pos < data.len() {
+            if deltas.len() >= original_len {
+                return Err(CodecError::Invalid("bytes left over"));
+            }
+            let (value, bytes_read) = Self::varint_decode(data, pos)?;
             deltas.push(Self::zigzag_decode(value));
             pos += bytes_read;
+        }
+        if deltas.len() != original_len {
+            return Err(CodecError::Invalid("fewer values than expected"));
         }
         Self::decode(&deltas)
     }
@@ -84,20 +93,18 @@ impl DeltaCodec {
         result
     }
 
-    fn varint_decode(data: &[u8], mut pos: usize) -> (u16, usize) {
-        let mut result: u16 = 0;
-        let mut shift = 0;
-        let start = pos;
-        loop {
-            let byte = data[pos];
-            result |= ((byte & 0x7F) as u16) << shift;
-            pos += 1;
+    fn varint_decode(data: &[u8], pos: usize) -> Result<(u16, usize), CodecError> {
+        let mut result: u32 = 0;
+        // A u16 takes at most three bytes.
+        for (i, &byte) in data[pos..].iter().take(3).enumerate() {
+            result |= u32::from(byte & 0x7F) << (7 * i);
             if byte & 0x80 == 0 {
-                break;
+                let value =
+                    u16::try_from(result).map_err(|_| CodecError::Invalid("varint too big"))?;
+                return Ok((value, i + 1));
             }
-            shift += 7;
         }
-        (result, pos - start)
+        Err(CodecError::Invalid("varint cut off or too long"))
     }
 }
 
@@ -109,7 +116,7 @@ mod tests {
     fn test_delta_roundtrip() {
         let data = vec![10, 12, 15, 20, 25];
         let encoded = DeltaCodec::encode(&data);
-        let decoded = DeltaCodec::decode(&encoded);
+        let decoded = DeltaCodec::decode(&encoded).unwrap();
         assert_eq!(decoded, data);
     }
 
@@ -118,10 +125,8 @@ mod tests {
         let data = vec![42; 10];
         let encoded = DeltaCodec::encode(&data);
         assert_eq!(encoded[0], 42);
-        for i in 1..encoded.len() {
-            assert_eq!(encoded[i], 0);
-        }
-        let decoded = DeltaCodec::decode(&encoded);
+        assert!(encoded[1..].iter().all(|&d| d == 0));
+        let decoded = DeltaCodec::decode(&encoded).unwrap();
         assert_eq!(decoded, data);
     }
 
@@ -129,7 +134,7 @@ mod tests {
     fn test_delta_empty() {
         let encoded = DeltaCodec::encode(&[]);
         assert!(encoded.is_empty());
-        let decoded = DeltaCodec::decode(&encoded);
+        let decoded = DeltaCodec::decode(&encoded).unwrap();
         assert!(decoded.is_empty());
     }
 
@@ -137,7 +142,7 @@ mod tests {
     fn test_delta_zigzag_roundtrip() {
         let data: Vec<u8> = (0..=255).collect();
         let encoded = DeltaCodec::encode_zigzag(&data);
-        let decoded = DeltaCodec::decode_zigzag(&encoded, data.len());
+        let decoded = DeltaCodec::decode_zigzag(&encoded, data.len()).unwrap();
         assert_eq!(decoded, data);
     }
 
@@ -145,7 +150,7 @@ mod tests {
     fn test_delta_zigzag_monotonic() {
         let data: Vec<u8> = (0..50).map(|i| (i * 2) as u8).collect();
         let encoded = DeltaCodec::encode_zigzag(&data);
-        let decoded = DeltaCodec::decode_zigzag(&encoded, data.len());
+        let decoded = DeltaCodec::decode_zigzag(&encoded, data.len()).unwrap();
         assert_eq!(decoded, data);
     }
 }
